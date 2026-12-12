@@ -324,33 +324,6 @@ def _unsupported_home_claim(text: str, location: dict | None) -> bool:
     return False
 
 
-# "A visit with Dr. Example" on the calendar supports "doctor" and "appointment".
-_DOCTOR_TITLE = re.compile(r"\b(?:Dr|DR)\.?\s+[A-Z]|\bdoctor\b")
-_CLAUSE_BREAK = re.compile(r"[.!?;,—–]")
-
-
-def _names_event(phrase: str, calendar_events: list, at_least: int) -> bool:
-    """Whether a phrase repeats at least this many content words of one event's title."""
-    words = _content_words(phrase)
-    return any(len(words & _content_words(e.get("title"))) >= at_least for e in calendar_events)
-
-
-def _clause_around(text: str, start: int, end: int) -> str:
-    before = _CLAUSE_BREAK.split(text[:start])[-1]
-    return before + text[start:end] + _CLAUSE_BREAK.split(text[end:])[0]
-
-
-def _unsupported_travel_claim(text: str, calendar_events: list) -> bool:
-    """A trip the calendar does not show. "A trip to <an outing named on the calendar>" is
-    fine; one shared word ("heading to Dallas" for "Dallas call") is not enough."""
-    for match in _TRAVEL_CLAIM.finditer(text):
-        toward = re.match(r"(?:\s+to)?\s+([^.!?;,—–]+)", text[match.end():])
-        if (re.match(r"travel", match.group(), re.I) or not toward
-                or not _names_event(toward[1], calendar_events, 2)):
-            return True
-    return False
-
-
 def _unsupported_claim(text: str, calendar_events: list, weather_data: dict | None) -> bool:
     if _unsupported_preparation_time_claim(text, calendar_events) or _unsupported_financial_claim(text):
         return True
@@ -362,16 +335,10 @@ def _unsupported_claim(text: str, calendar_events: list, weather_data: dict | No
     )
     if _FLIGHT_CLAIM.search(text) and not flight_on_calendar:
         return True
-    if not (weather_data or {}).get("travel_confirmed") and _unsupported_travel_claim(text, calendar_events):
+    if _TRAVEL_CLAIM.search(text) and not (weather_data or {}).get("travel_confirmed"):
         return True
-    doctor_on_calendar = any(_DOCTOR_TITLE.search(e.get("title") or "") for e in calendar_events)
     for match in _APPOINTMENT_REMINDER.finditer(text):
         term = match.group().casefold()
-        if term in ("doctor", "appointment") and doctor_on_calendar:
-            continue
-        # "Session" is also just a word for an event ("the planning session").
-        if term == "session" and _names_event(_clause_around(text, *match.span()), calendar_events, 1):
-            continue
         aliases = (profile.get().get("appointment_aliases") or {}).get(term) or []
         if any(alias and re.search(rf"\b{re.escape(alias)}\b", titles, re.I) for alias in aliases):
             continue
@@ -616,10 +583,6 @@ def welcome_block(
         # The guards fail closed. Each retry names what the earlier drafts got wrong, so
         # the model does not repeat the same phrasing three times.
         seen_reasons: list[str] = []
-        drafts: list[str] = []
-        guard_inputs = dict(calendar_events=calendar_events, weather_data=weather_data,
-                            reminders=reminders, packages=packages, location=location,
-                            prompt_context=prompt_context)
         for attempt in range(1, OPENING_ATTEMPTS + 1):
             prompt = user_prompt + _retry_note(seen_reasons)
             response = client.messages.create(
@@ -629,21 +592,17 @@ def welcome_block(
                 messages=[{"role": "user", "content": prompt}],
             )
             text = response.content[0].text.strip()
-            reason = opening_rejection_reason(text, **guard_inputs)
+            reason = opening_rejection_reason(text, calendar_events=calendar_events,
+                                              weather_data=weather_data, reminders=reminders,
+                                              packages=packages, location=location,
+                                              prompt_context=prompt_context)
             if reason is None:
                 return _normalize_paragraphs(text)
             # Reason codes only, never draft text: the log is not private.
             log.info("Opening draft %d/%d rejected: %s", attempt, OPENING_ATTEMPTS, reason)
             _record_rejection(rejections_path, reason, text, location)
-            drafts.append(text)
             if reason not in seen_reasons:
                 seen_reasons.append(reason)
-        # A shorter opening beats none: keep the most any draft has left once its bad
-        # sentences are gone. What remains passed the same guards as a clean draft.
-        salvaged = [s for s in (_salvage_opening(d, **guard_inputs) for d in drafts) if s]
-        if salvaged:
-            log.info("Opening salvaged: sent a rejected draft without its rejected sentences.")
-            return max(salvaged, key=len)
         log.warning("Opening omitted: all %d drafts were rejected.", OPENING_ATTEMPTS)
         return None
     except Exception as exc:
@@ -839,49 +798,6 @@ def opening_rejection_reason(text, *, calendar_events=None, weather_data=None, r
     if _STREET_ADDRESS.search(text):
         return "street_address"
     return opening_rejection(text, calendar_events or [], reminders, packages)
-
-
-_SENTENCE = re.compile(r"(?<=[.!?])\s+")
-# A sentence leaning on the one before it makes no sense once that one is gone.
-_LEANS_BACK = re.compile(
-    r"^(?:it|that|this|they|them|those|these|he|she|both|either|also|then|so|but|and|otherwise)\b", re.I)
-
-
-def _salvage_opening(text: str, **inputs) -> str | None:
-    """Last resort: a rejected draft without the sentences that got it rejected.
-
-    Only ever removes whole sentences, and the result must pass every guard. Returns None
-    unless at least two sentences survive.
-    """
-    rows = [[s, number] for number, paragraph in enumerate(re.split(r"\n\s*", (text or "").strip()))
-            for s in _SENTENCE.split(paragraph.strip()) if s]
-
-    def joined(kept):
-        paragraphs: dict = {}
-        for sentence, number in kept:
-            paragraphs.setdefault(number, []).append(sentence)
-        return "\n\n".join(" ".join(p) for p in paragraphs.values())
-
-    def without(kept, index):
-        end = index + 1
-        while end < len(kept) and _LEANS_BACK.match(kept[end][0]):
-            end += 1
-        return kept[:index] + kept[end:]
-
-    def passes(kept):
-        return opening_rejection_reason(joined(kept), **inputs) is None
-
-    while len(rows) > 2:
-        options = [without(rows, i) for i in range(len(rows))]
-        good = [o for o in options if len(o) >= 2 and passes(o)]
-        if good:
-            return _normalize_paragraphs(joined(max(good, key=len)))
-        # More than one bad sentence: drop the first that fails by itself and look again.
-        bad = next((i for i, row in enumerate(rows) if not passes([row])), None)
-        if bad is None:
-            return None
-        rows = options[bad]
-    return None
 
 
 def validate_opening(text, *, calendar_events=None, weather_data=None, reminders=None,
