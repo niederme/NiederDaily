@@ -27,6 +27,11 @@ _STOP = set("a an the and or at by for of to in on from your you is it its this 
             "order call review prepare buy book due overdue list store shop".split())
 
 
+_FUNCTION_WORDS = set("about after all am are as be been before but can do does get has have he her his if "
+                      "into me my no not our out over she so some than their them then there these they those "
+                      "until us was we were what when where which while who will".split())
+
+
 def _tokens(text):
     return {w for w in re.findall(r"[a-z0-9]+", str(text).casefold()) if w not in _STOP and len(w) > 1}
 
@@ -106,9 +111,18 @@ def opening_rejection(text, events, reminders=None, packages=None):
             # Do not convert an estimated window into a precise appointment.
             if references_delivery and not explicit and re.search(r"\b(?:at|by|for)\s+(?:\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)?|noon|midnight)\b", sentence, re.I):
                 return "delivery_exact_time"
+    # A reminder is recognized by the words only it would bring into the draft. Bare numbers
+    # ("due Oct. 15" against "iPhone 15"), words like "are" and "about", and words the day's events or packages also use
+    # say nothing, unless the reminder has no other words.
+    source_tokens = delivery_tokens.union(*(_tokens(e.get("title", "")) for e in events))
+    reminder_tokens = []
+    for row in reminder_rows:
+        words = {w for w in _tokens(row.get("title", "")) if not w.isdigit() and w not in _FUNCTION_WORDS}
+        reminder_tokens.append((row, words - source_tokens or words))
     previous_matching = []
     for sentence in re.split(r"(?<=[.!?])\s+", _URGENT_CARE.sub("clinic", text)):
-        matching = [r for r in reminder_rows if _tokens(r.get("title", "")) & _tokens(sentence)]
+        sentence_tokens = _tokens(sentence)
+        matching = [r for r, words in reminder_tokens if words & sentence_tokens]
         if matching:
             previous_matching = matching
         elif previous_matching and (re.search(r"\b(?:it|that|this|them|those|they)\b", sentence, re.I)
