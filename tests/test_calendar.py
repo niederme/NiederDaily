@@ -268,3 +268,16 @@ def test_events_on_two_calendars_show_once_preferring_own_calendar_with_location
         ("Convention", "Family", "Hotel"),
         ("Convention", "Family", ""),  # a timed event is not the all-day one
     ]
+
+
+def test_school_rotation_days_are_hidden_from_the_list():
+    events = [
+        {"time": None, "title": "C day · Art", "calendar": "Family", "all_day": True},
+        {"time": None, "title": "E Day", "calendar": "Family", "all_day": True},
+        {"time": None, "title": "Field day", "calendar": "Family", "all_day": True},
+        {"time": "9:00am", "title": "A day planning", "calendar": "Family", "all_day": False},
+    ]
+
+    shown = calendar.calendar_list_events(events)
+
+    assert [e["title"] for e in shown] == ["Field day", "A day planning"]

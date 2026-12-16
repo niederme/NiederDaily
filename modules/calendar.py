@@ -39,18 +39,27 @@ def is_commute_hold(event: dict) -> bool:
     return bool(_COMMUTE_HOLD.match(event.get("title") or ""))
 
 
+_ROTATION_DAY = re.compile(r"^\s*[A-Z]\s+day\b", re.I)
+
+
+def is_rotation_day(event: dict) -> bool:
+    """An all-day school rotation marker ("C day · Art", "E day") is for the kids, not the reader."""
+    return bool(event.get("all_day")) and bool(_ROTATION_DAY.match(event.get("title") or ""))
+
+
 def calendar_list_events(events: list | None, hidden_calendars: list | None = None) -> list | None:
     """Events shown in the email's Calendar list.
 
     The full set still feeds the opening, location and weather logic; this only trims the
-    visible list: commute timetable legs, bare commute/travel holds, and whole calendars
+    visible list: commute timetable legs, bare commute/travel holds, school rotation-day
+    markers, and whole calendars
     kept for context but not listed (config `calendar_hide_from_list`).
     """
     if events is None:
         return None
     hidden = {name.casefold() for name in (hidden_calendars or []) if name}
     return dedupe_events([e for e in events
-                          if not is_transit_option(e) and not is_commute_hold(e)
+                          if not is_transit_option(e) and not is_commute_hold(e) and not is_rotation_day(e)
                           and (e.get("calendar") or "").casefold() not in hidden])
 
 
