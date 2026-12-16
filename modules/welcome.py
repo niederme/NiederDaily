@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import re
 
-from modules.calendar import dedupe_events, is_commute_hold, is_transit_option
+from modules.calendar import dedupe_events, is_commute_hold, is_rotation_day, is_transit_option
 from modules.day_location import derive_location, is_day_marker, location_line
 from modules.opening_history import filter_for_prompt
 from modules import profile
@@ -488,7 +488,8 @@ def welcome_block(
         if calendar_events:
             editorial_events = [e for e in dedupe_events(calendar_events)
                                 if not is_transit_option(e) and not _is_preparation_event(e)
-                                and not is_day_marker(e) and not _is_commute_block(e)]
+                                and not is_day_marker(e) and not _is_commute_block(e)
+                                and not is_rotation_day(e)]
             timed = [e for e in editorial_events if not e.get("all_day")]
             all_day = [e for e in editorial_events if e.get("all_day")]
             ordered = (
