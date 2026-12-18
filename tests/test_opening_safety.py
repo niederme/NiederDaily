@@ -272,6 +272,58 @@ def test_one_shared_word_does_not_support_a_trip():
     assert opening_rejection_reason("You're heading to Springfield.", calendar_events=events) == "unsupported_claim"
 
 
+# --- "Appointment", "session" and "trip" as plain words for a calendar event ---
+# Shaped on accurate drafts that failed the accuracy check (names made up).
+HOUSEHOLD_DAY = [
+    {"title": "Dr. Lee and Jordan", "time": "10:15am", "calendar": "Home"},
+    {"title": "AB: Mani/Pedi", "time": "12:00pm", "calendar": "Family"},
+    {"title": "Roadmapping check-in with PDL", "time": "1:00pm", "calendar": "Work"},
+    {"title": "Q1 goals planning: Pat and Sam", "time": "3:00pm", "calendar": "Work"},
+    {"title": "Swim Club", "time": "6:00pm", "location": "Springfield Aquatic Center", "calendar": "Family"},
+    {"title": "Church", "time": "10:00am", "location": "Christ Church, Springfield", "calendar": "Family"},
+    {"title": "Pirate Party Package", "time": "11:00am", "location": "Puzzle Room, Shelbyville", "calendar": "Family"},
+]
+
+
+@pytest.fixture
+def therapy_alias():
+    from modules import profile
+    profile.configure({"appointment_aliases": {"therapy": ["Dr. Lee"], "therapist": ["Dr. Lee"]}})
+    yield
+    profile.configure({})
+
+
+@pytest.mark.parametrize("text", [
+    "Alex has a mani/pedi appointment midday, so she'll be out for a bit.",
+    "You've got therapy this morning with Dr. Lee. Alex has a mani/pedi appointment in the middle of it all.",
+    "Your weekly session with Dr. Lee is on the schedule.",
+    "This morning Dr. Lee and Jordan's session is scheduled, your weekly therapy appointment.",
+    "You have therapy with Dr. Lee this morning. Nothing pending beyond your morning session.",
+    "The afternoon has a roadmapping session with PDL.",
+    "Later there's a planning session with Pat and Sam on Q1 goals.",
+    "An evening swim session is on the calendar.",
+    "Rain this morning, so church at Christ Church will be a damp trip.",
+    "A morning trip to the Puzzle Room in Shelbyville is on the calendar.",
+    "Two more packages are arriving in the late afternoon window.",
+])
+def test_event_words_for_calendar_items_are_accepted(therapy_alias, text):
+    assert opening_rejection_reason(text, calendar_events=HOUSEHOLD_DAY) is None
+
+
+@pytest.mark.parametrize("text", [
+    "Your dentist appointment is this afternoon.",
+    "Don't forget your appointment this afternoon.",
+    "You have a session with your trainer at noon.",
+    "Your appointment before the Swim Club is at five.",
+    "You have a therapy session this morning.",
+    "A trip to Shelbyville is on the calendar.",
+    "You're arriving in Boston tonight.",
+])
+def test_invented_appointments_and_trips_are_still_rejected(text):
+    no_doctor = [e for e in HOUSEHOLD_DAY if not e["title"].startswith("Dr.")]
+    assert opening_rejection_reason(text, calendar_events=no_doctor) == "unsupported_claim"
+
+
 # --- Salvage: when every draft fails, keep one without its bad sentences ---
 def _model(mocker, *texts):
     client = MagicMock()
