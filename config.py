@@ -2,7 +2,7 @@ import json
 import math
 from pathlib import Path
 
-REQUIRED_KEYS = ["recipient_email", "default_location", "nyt_api_key", "anthropic_api_key", "weatherkit"]
+REQUIRED_KEYS = ["recipient_email", "default_location", "anthropic_api_key", "weatherkit"]
 REQUIRED_WEATHERKIT_KEYS = ["team_id", "service_id", "key_id", "key_file"]
 
 class ConfigError(Exception):
@@ -33,4 +33,10 @@ def load_config(path: str = None) -> dict:
     if (isinstance(min_miles, bool) or not isinstance(min_miles, (int, float))
             or not math.isfinite(min_miles) or min_miles < 0):
         raise ConfigError("weather_travel_min_miles must be a finite, non-negative number")
+    feeds = cfg.get("news_feeds")
+    if feeds is not None:
+        if (not isinstance(feeds, list) or not feeds
+                or not all(isinstance(f, dict) and isinstance(f.get("url"), str)
+                           and f["url"].startswith("https://") for f in feeds)):
+            raise ConfigError('news_feeds must be a non-empty list of {"name": ..., "url": "https://..."}')
     return cfg

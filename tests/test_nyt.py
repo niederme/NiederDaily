@@ -2,163 +2,159 @@ import pytest
 import requests
 from unittest.mock import patch
 
-from modules.nyt import nyt_block, NYT_URL
+from modules.nyt import (DEFAULT_FEEDS, GUARDIAN_US_RSS_URL, NYT_RSS_URL,
+                         feed_stories, nyt_block)
 
-NYT_RESPONSE = {
-    "section": "home",
-    "results": [
-        {
-            "section": "world",
-            "title": "Big Story One",
-            "abstract": "Something important happened.",
-            "byline": "By Reporter One",
-            "published_date": "2026-06-21T06:30:12-04:00",
-            "url": "https://nytimes.com/story1",
-            "multimedia": [{"url": "https://static.nyt.com/img1.jpg", "format": "threeByTwoSmallAt2X"}],
-        },
-        {
-            "section": "business",
-            "title": "Big Story Two",
-            "abstract": "Something else happened.",
-            "byline": "By Reporter Two",
-            "published_date": "2026-06-20T18:00:00-04:00",
-            "url": "https://nytimes.com/story2",
-            "multimedia": {
-                "caption": "A photo.",
-                "default": {"url": "https://static.nyt.com/img2-default.jpg", "height": 400, "width": 600},
-                "thumbnail": {"url": "https://static.nyt.com/img2-thumb.jpg", "height": 75, "width": 75},
-            },
-        },
-        {
-            "section": "opinion",
-            "title": "Big Story Three",
-            "abstract": "No art on this one.",
-            "byline": "",
-            "published_date": "2026-06-20T12:00:00-04:00",
-            "url": "https://nytimes.com/story3",
-            "multimedia": None,
-        },
-        {
-            "section": "science",
-            "title": "Big Story Four",
-            "abstract": "Only a standard thumbnail.",
-            "byline": "By Reporter Four",
-            "published_date": "2026-06-20T11:00:00-5:00",
-            "url": "https://nytimes.com/story4",
-            "thumbnail_standard": "https://static.nyt.com/story4-standard.jpg",
-            "multimedia": [],
-        },
-    ] + [
-        {
-            "title": f"Story {i}",
-            "abstract": "...",
-            "byline": "",
-            "published_date": "2026-06-20T09:00:00-04:00",
-            "url": f"https://nytimes.com/{i}",
-            "multimedia": [],
-        }
-        for i in range(10)
-    ]
-}
+NYT_ITEMS = """
+<item>
+  <title>Big Story One</title>
+  <link>https://www.nytimes.com/2026/12/18/world/story1.html</link>
+  <description>Something important happened.</description>
+  <dc:creator>Reporter One and Reporter Two</dc:creator>
+  <pubDate>Fri, 18 Dec 2026 10:30:12 +0000</pubDate>
+  <media:content height="700" medium="image" url="https://static01.nyt.com/img1.jpg" width="1050"/>
+</item>
+<item>
+  <title>Big Story Two</title>
+  <link>https://www.nytimes.com/2026/12/17/business/story2.html</link>
+  <description>Something else happened.</description>
+  <dc:creator>By Reporter Three</dc:creator>
+  <pubDate>Thu, 17 Dec 2026 23:00:00 -0500</pubDate>
+</item>
+<item>
+  <title></title>
+  <link>https://www.nytimes.com/promo</link>
+</item>
+<item>
+  <title>No link</title>
+  <link>javascript:alert(1)</link>
+</item>
+""" + "".join(
+    f"<item><title>Story {i}</title><link>https://www.nytimes.com/{i}</link></item>" for i in range(10)
+)
 
-def test_nyt_block_returns_top_5(requests_mock):
-    requests_mock.get(NYT_URL, json=NYT_RESPONSE)
-    result = nyt_block("test-key")
+
+def rss(items: str) -> str:
+    return ('<?xml version="1.0" encoding="UTF-8"?>'
+            '<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/" '
+            'xmlns:media="http://search.yahoo.com/mrss/"><channel><title>Feed</title>'
+            f'{items}</channel></rss>')
+
+
+GUARDIAN_ITEMS = """
+<item>
+  <title>Guardian Story</title>
+  <link>https://www.theguardian.com/us-news/story</link>
+  <description>&lt;p&gt;A summary with &lt;a href="x"&gt;markup&lt;/a&gt; &amp;amp; entities.&lt;/p&gt;</description>
+  <dc:creator>Guardian Reporter</dc:creator>
+  <pubDate>Fri, 18 Dec 2026 09:00:00 GMT</pubDate>
+  <media:content width="140" url="https://i.guim.co.uk/small.jpg"/>
+  <media:content width="460" url="https://i.guim.co.uk/large.jpg"/>
+</item>
+"""
+
+
+def test_reads_the_nyt_home_page_feed_by_default(requests_mock):
+    requests_mock.get(NYT_RSS_URL, text=rss(NYT_ITEMS))
+    result = nyt_block()
+    assert DEFAULT_FEEDS[0]["url"] == NYT_RSS_URL
     assert len(result) == 5
-    assert result[0]["title"] == "Big Story One"
+    assert result[0] == {
+        "title": "Big Story One",
+        "abstract": "Something important happened.",
+        "byline": "By Reporter One and Reporter Two",
+        "published_date": "2026-12-18",
+        "url": "https://www.nytimes.com/2026/12/18/world/story1.html",
+        "thumbnail": "https://static01.nyt.com/img1.jpg",
+        "fallback_source": "",
+    }
 
-def test_nyt_block_hits_top_stories_endpoint(requests_mock):
-    requests_mock.get(NYT_URL, json=NYT_RESPONSE)
-    nyt_block("test-key")
-    assert requests_mock.last_request.path == "/svc/topstories/v2/home.json"
 
-def test_nyt_block_includes_thumbnail_url(requests_mock):
-    requests_mock.get(NYT_URL, json=NYT_RESPONSE)
-    result = nyt_block("test-key")
-    assert result[0]["thumbnail"] == "https://static.nyt.com/img1.jpg"
-    assert result[0]["byline"] == "By Reporter One"
+def test_no_api_key_is_sent(requests_mock):
+    requests_mock.get(NYT_RSS_URL, text=rss(NYT_ITEMS))
+    nyt_block()
+    assert "api-key" not in requests_mock.last_request.url
+    assert "api-key" not in requests_mock.last_request.headers
 
-def test_nyt_block_normalizes_published_timestamp_to_a_date(requests_mock):
-    """Top Stories returns full ISO timestamps; the renderer ages a plain date."""
-    requests_mock.get(NYT_URL, json=NYT_RESPONSE)
-    result = nyt_block("test-key")
-    assert result[0]["published_date"] == "2026-06-21"
 
-def test_nyt_block_reads_object_shaped_multimedia(requests_mock):
-    requests_mock.get(NYT_URL, json=NYT_RESPONSE)
-    result = nyt_block("test-key")
-    assert result[1]["thumbnail"] == "https://static.nyt.com/img2-default.jpg"
+def test_keeps_an_existing_by_prefix_and_tolerates_missing_art(requests_mock):
+    requests_mock.get(NYT_RSS_URL, text=rss(NYT_ITEMS))
+    second = nyt_block()[1]
+    assert second["byline"] == "By Reporter Three"
+    assert second["thumbnail"] is None
+    assert second["published_date"] == "2026-12-17"
 
-def test_nyt_block_tolerates_missing_multimedia(requests_mock):
-    requests_mock.get(NYT_URL, json=NYT_RESPONSE)
-    result = nyt_block("test-key")
-    assert result[2]["thumbnail"] is None
 
-def test_nyt_block_skips_entries_without_a_title_or_url(requests_mock):
-    """Top Stories mixes in promo/placeholder rows that render as empty cards."""
-    requests_mock.get(NYT_URL, json={"results": [
-        {"title": "", "url": "https://nytimes.com/blank", "multimedia": []},
-        {"title": "No link", "url": "", "multimedia": []},
-        {"title": "Real Story", "abstract": "a", "url": "https://nytimes.com/real", "multimedia": []},
-    ]})
-    result = nyt_block("test-key")
-    assert [s["title"] for s in result] == ["Real Story"]
+def test_skips_items_without_a_title_or_a_web_link(requests_mock):
+    requests_mock.get(NYT_RSS_URL, text=rss(NYT_ITEMS))
+    titles = [s["title"] for s in nyt_block()]
+    assert "" not in titles and "No link" not in titles
 
-def test_nyt_block_prefers_the_three_by_two_crop_over_the_standard_thumbnail():
-    """The 75x75 "Standard Thumbnail" upscales badly in the email's 3:2 slot."""
-    from modules.nyt import _pick_thumbnail
-    multimedia = [
-        {"url": "https://static.nyt.com/tiny.jpg", "format": "Standard Thumbnail", "height": 75, "width": 75},
-        {"url": "https://static.nyt.com/wide.jpg", "format": "mediumThreeByTwo210", "height": 140, "width": 210},
-    ]
-    assert _pick_thumbnail(multimedia) == "https://static.nyt.com/wide.jpg"
 
-def test_nyt_block_falls_back_to_thumbnail_standard(requests_mock):
-    requests_mock.get(NYT_URL, json=NYT_RESPONSE)
-    result = nyt_block("test-key")
-    assert result[3]["thumbnail"] == "https://static.nyt.com/story4-standard.jpg"
+def test_falls_back_to_the_backup_feed_when_nyt_is_gone(requests_mock):
+    requests_mock.get(NYT_RSS_URL, status_code=404)
+    requests_mock.get(GUARDIAN_US_RSS_URL, text=rss(GUARDIAN_ITEMS))
+    result = nyt_block()
+    assert [s["title"] for s in result] == ["Guardian Story"]
+    assert result[0]["fallback_source"] == "The Guardian"
 
-def test_nyt_block_survives_the_single_digit_offset_in_the_docs(requests_mock):
-    """The documented sample offset is "-5:00", which fromisoformat rejects."""
-    requests_mock.get(NYT_URL, json=NYT_RESPONSE)
-    result = nyt_block("test-key")
-    assert result[3]["published_date"] == "2026-06-20"
 
-def test_nyt_block_retries_on_transient_error(requests_mock):
-    """A connection blip on the first attempt must not silently drop the section."""
-    requests_mock.get(NYT_URL, [
+def test_falls_back_when_nyt_returns_no_stories(requests_mock):
+    requests_mock.get(NYT_RSS_URL, text=rss(""))
+    requests_mock.get(GUARDIAN_US_RSS_URL, text=rss(GUARDIAN_ITEMS))
+    assert nyt_block()[0]["title"] == "Guardian Story"
+
+
+def test_falls_back_when_nyt_returns_something_that_is_not_xml(requests_mock):
+    requests_mock.get(NYT_RSS_URL, text="<html><body>Gone")
+    requests_mock.get(GUARDIAN_US_RSS_URL, text=rss(GUARDIAN_ITEMS))
+    assert nyt_block()[0]["title"] == "Guardian Story"
+
+
+def test_strips_markup_and_picks_the_widest_image():
+    with patch("modules.nyt._fetch", return_value=rss(GUARDIAN_ITEMS).encode()):
+        story = feed_stories({"name": "The Guardian", "url": GUARDIAN_US_RSS_URL})[0]
+    assert story["abstract"] == "A summary with markup & entities."
+    assert story["thumbnail"] == "https://i.guim.co.uk/large.jpg"
+
+
+def test_long_summaries_are_trimmed():
+    long_item = ("<item><title>Long</title><link>https://example.com/a</link>"
+                 f"<description>{'word ' * 200}</description></item>")
+    with patch("modules.nyt._fetch", return_value=rss(long_item).encode()):
+        story = feed_stories({"name": "X", "url": "https://example.com/rss"})[0]
+    assert len(story["abstract"]) <= 281
+    assert story["abstract"].endswith("…")
+
+
+def test_custom_feed_list_is_used(requests_mock):
+    requests_mock.get("https://example.com/rss", text=rss(GUARDIAN_ITEMS))
+    result = nyt_block([{"name": "Example", "url": "https://example.com/rss"}])
+    assert result[0]["fallback_source"] == "Example"
+
+
+def test_retries_a_transient_error(requests_mock):
+    requests_mock.get(NYT_RSS_URL, [
         {"exc": requests.exceptions.ConnectionError},
-        {"json": NYT_RESPONSE},
+        {"text": rss(NYT_ITEMS)},
     ])
     with patch("modules.nyt.time.sleep"):
-        result = nyt_block("test-key")
+        result = nyt_block()
     assert len(result) == 5
     assert requests_mock.call_count == 2
 
-def test_nyt_block_retries_on_retryable_status(requests_mock):
-    requests_mock.get(NYT_URL, [
-        {"status_code": 429},
-        {"json": NYT_RESPONSE},
-    ])
-    with patch("modules.nyt.time.sleep"):
-        result = nyt_block("test-key")
-    assert len(result) == 5
-    assert requests_mock.call_count == 2
 
-def test_nyt_block_raises_after_retries_exhausted(requests_mock):
+def test_raises_when_every_feed_fails(requests_mock):
     """Persistent failure must raise so _safe() logs it — never vanish silently."""
-    requests_mock.get(NYT_URL, status_code=503)
-    with patch("modules.nyt.time.sleep"):
-        with pytest.raises(requests.HTTPError):
-            nyt_block("test-key")
-    assert requests_mock.call_count == 3
-
-def test_nyt_block_raises_immediately_on_non_retryable_status(requests_mock):
-    requests_mock.get(NYT_URL, status_code=401)
+    requests_mock.get(NYT_RSS_URL, status_code=403)
+    requests_mock.get(GUARDIAN_US_RSS_URL, status_code=410)
     with pytest.raises(requests.HTTPError):
-        nyt_block("test-key")
-    assert requests_mock.call_count == 1
+        nyt_block()
+    assert requests_mock.call_count == 2
 
-def test_nyt_block_returns_none_with_no_key():
-    result = nyt_block(None)
-    assert result is None
+
+def test_raises_when_no_feed_has_stories(requests_mock):
+    requests_mock.get(NYT_RSS_URL, text=rss(""))
+    requests_mock.get(GUARDIAN_US_RSS_URL, text=rss(""))
+    with pytest.raises(RuntimeError):
+        nyt_block()
