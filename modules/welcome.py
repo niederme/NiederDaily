@@ -327,12 +327,37 @@ def _unsupported_home_claim(text: str, location: dict | None) -> bool:
 # "A visit with Dr. Example" on the calendar supports "doctor" and "appointment".
 _DOCTOR_TITLE = re.compile(r"\b(?:Dr|DR)\.?\s+[A-Z]|\bdoctor\b")
 _CLAUSE_BREAK = re.compile(r"[.!?;,—–]")
+# Words that call an event an appointment without saying what kind it is.
+_GENERIC_APPOINTMENT = {"appointment", "session"}
+# Part-of-day and frequency words name no event: "your morning session", "weekly session".
+_TIME_OF_DAY_WORDS = {"morni", "after", "eveni", "midda", "night", "tonig", "early", "later", "late",
+                      "weekl", "regul", "stand", "usual", "next", "first", "secon", "other", "anoth",
+                      "has", "have", "you", "she", "his", "her", "their", "there", "will", "and"}
+_TITLE_ABBREVIATION = re.compile(r"\b(Dr|Mr|Mrs|Ms|St)\.")
+_ATTACH_AFTER = re.compile(r"\s+(?:with|for|at|on|about|of)\s+((?:[\w’'/&.-]+\s*){1,3})", re.I)
+# "Arriving in the late afternoon window", "arriving in two hours": a delivery time, not a trip.
+_ARRIVAL_WINDOW = re.compile(
+    r"\s+(?:the\s+|a\s+|an\s+)?(?:\w+\s+){0,2}(?:morning|afternoon|evening|window|hours?|minutes?|time|today|\d)",
+    re.I)
 
 
-def _names_event(phrase: str, calendar_events: list, at_least: int) -> bool:
-    """Whether a phrase repeats at least this many content words of one event's title."""
-    words = _content_words(phrase)
-    return any(len(words & _content_words(e.get("title"))) >= at_least for e in calendar_events)
+def _names_event(phrase: str, calendar_events: list, at_least: int, with_place: bool = False) -> bool:
+    """Whether a phrase repeats at least this many content words of one event's title
+    (and, with `with_place`, of its location: "the Puzzle Room in Springfield")."""
+    words = _content_words(phrase) - _TIME_OF_DAY_WORDS
+    return any(len(words & _content_words(
+        f"{e.get('title') or ''} {e.get('location') or ''}" if with_place else e.get("title"))) >= at_least
+        for e in calendar_events)
+
+
+def _attached_words(text: str, start: int, end: int) -> str:
+    """The words that qualify a noun: up to three before it in its clause ("the mani/pedi
+    appointment") and a short "with/for/at ..." phrase after it ("session with Pat").
+    Words further along ("appointment before the game") describe something else."""
+    text = _TITLE_ABBREVIATION.sub(r"\1 ", text)  # "with Dr. Lee": that period ends no clause.
+    before = _CLAUSE_BREAK.split(text[:start])[-1].split()[-3:]
+    after = _ATTACH_AFTER.match(_CLAUSE_BREAK.split(text[end:])[0])
+    return " ".join(before) + " " + text[start:end] + (" " + after[1] if after else "")
 
 
 def _clause_around(text: str, start: int, end: int) -> str:
@@ -344,10 +369,18 @@ def _unsupported_travel_claim(text: str, calendar_events: list) -> bool:
     """A trip the calendar does not show. "A trip to <an outing named on the calendar>" is
     fine; one shared word ("heading to Dallas" for "Dallas call") is not enough."""
     for match in _TRAVEL_CLAIM.finditer(text):
-        toward = re.match(r"(?:\s+to)?\s+([^.!?;,—–]+)", text[match.end():])
-        if (re.match(r"travel", match.group(), re.I) or not toward
-                or not _names_event(toward[1], calendar_events, 2)):
+        if re.match(r"travel", match.group(), re.I):
             return True
+        after = text[match.end():]
+        if re.match(r"arriving in", match.group(), re.I) and _ARRIVAL_WINDOW.match(after):
+            continue  # "packages arriving in the late afternoon window" is a delivery, not a trip.
+        toward = re.match(r"(?:\s+to)?\s+([^.!?;,—–]+)", after)
+        if toward and _names_event(toward[1], calendar_events, 2, with_place=True):
+            continue
+        # "Church at Christ Church will be a damp trip": the outing is named around the word.
+        if _names_event(_clause_around(text, *match.span()), calendar_events, 2, with_place=True):
+            continue
+        return True
     return False
 
 
@@ -365,18 +398,38 @@ def _unsupported_claim(text: str, calendar_events: list, weather_data: dict | No
     if not (weather_data or {}).get("travel_confirmed") and _unsupported_travel_claim(text, calendar_events):
         return True
     doctor_on_calendar = any(_DOCTOR_TITLE.search(e.get("title") or "") for e in calendar_events)
-    for match in _APPOINTMENT_REMINDER.finditer(text):
-        term = match.group().casefold()
-        if term in ("doctor", "appointment") and doctor_on_calendar:
-            continue
-        # "Session" is also just a word for an event ("the planning session").
-        if term == "session" and _names_event(_clause_around(text, *match.span()), calendar_events, 1):
-            continue
-        aliases = (profile.get().get("appointment_aliases") or {}).get(term) or []
-        if any(alias and re.search(rf"\b{re.escape(alias)}\b", titles, re.I) for alias in aliases):
-            continue
-        if not re.search(rf"\b{re.escape(term)}\b", titles, re.I):
+    aliases = profile.get().get("appointment_aliases") or {}
+
+    def specific_supported(term: str) -> bool:
+        if term == "doctor" and doctor_on_calendar:
             return True
+        if any(alias and re.search(rf"\b{re.escape(alias)}\b", titles, re.I) for alias in aliases.get(term) or []):
+            return True
+        return bool(re.search(rf"\b{re.escape(term)}\b", titles, re.I))
+
+    matches = list(_APPOINTMENT_REMINDER.finditer(text))
+    specific = [m for m in matches if m.group().casefold() not in _GENERIC_APPOINTMENT]
+    if any(not specific_supported(m.group().casefold()) for m in specific):
+        return True
+    for match in matches:
+        term = match.group().casefold()
+        if term not in _GENERIC_APPOINTMENT:
+            continue
+        if term == "appointment" and doctor_on_calendar or specific_supported(term):
+            continue
+        # "Appointment" and "session" are also just words for an event: "the mani/pedi
+        # appointment", "the roadmapping session with Pat". Supported when the words attached
+        # to them name a calendar event, or a confirmed appointment ("therapy appointment").
+        attached = _attached_words(text, *match.span())
+        if _names_event(attached, calendar_events, 1):
+            continue
+        if any(specific_supported(m.group().casefold()) for m in _APPOINTMENT_REMINDER.finditer(attached)
+               if m.group().casefold() not in _GENERIC_APPOINTMENT):
+            continue
+        # "Your morning session" in a draft that already named a confirmed appointment refers back to it.
+        if any(specific_supported(m.group().casefold()) for m in specific):
+            continue
+        return True
     return False
 
 
