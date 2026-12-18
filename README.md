@@ -11,7 +11,7 @@ It currently combines:
 - local Messages context from `chat.db`
 - home weather, plus travel weather when a trip calendar location points elsewhere
 - a short Claude-written welcome line
-- New York Times Top Stories
+- Top Stories from the New York Times home page RSS feed (no key), with The Guardian's US feed as a backup
 
 An optional Packages section reads active deliveries straight from the
 Parcel API (`api.parcel.app/external/deliveries/?filter_mode=active`, one call
@@ -107,7 +107,6 @@ If a module fails, the send can still continue. The app logs the failure and omi
 - Python 3.10+ recommended
 - Gmail API credentials for sending
 - Anthropic API key for the welcome line
-- New York Times API key
 - local access to Calendar, Reminders, Photos, Contacts, Messages, and Shortcuts as needed
 - optional: [`birdclaw`](https://birdclaw.sh) CLI (`brew install steipete/tap/birdclaw`) with a synced archive/likes/bookmarks for the Tweet of the Day module
 
@@ -147,7 +146,6 @@ Create `~/.niederdaily/config.json`:
   "recipient_email": "you@example.com",
   "test_recipient": "you@example.com",
   "default_location": { "name": "Warwick, NY", "lat": 41.2512, "lon": -74.3607 },
-  "nyt_api_key": "YOUR_NYT_KEY",
   "anthropic_api_key": "YOUR_ANTHROPIC_KEY",
   "reminders_lists": ["Little York", "Bills", "Niedertodo", "Subscriptions", "Ben", "Jack"],
   "calendars": [],
@@ -203,6 +201,7 @@ The opening paragraph knows nothing about you until you tell it. Every personal 
 
 - `owner_name` / `owner_full_name`: how the opening refers to you, and whose birthday counts as yours.
 - `employer`: named when work reminders give context.
+- `news_feeds` (optional): the RSS feeds Top Stories tries, in order, as `[{"name": "...", "url": "https://..."}]`. The first feed that returns stories is used; stories from any feed after the first name their outlet. Leave it out to use the NYT home page feed with The Guardian's US feed as the backup. The old `nyt_api_key` is no longer read and can be removed.
 - `day_marker_prefixes`: all-day events titled `<PREFIX>: <place>` (or `<PREFIX> in <place>`) say where you are that day, and they are the only calendar signal that does. A place in `home_keywords` is a home day, a `commute.city` or one of its `city_aliases` is a commute day, anything else is a trip. With no marker or other evidence, the opening is told your location is unknown and never assumes you are home.
 - `home_label`: how your home is named in the location line.
 - `household_prefixes`: title prefixes for other people's items (`"AB: Dentist"` belongs to Alex). They are household awareness, not your tasks, and never place you anywhere.
@@ -249,7 +248,7 @@ Preflight checks:
 - Gmail OAuth
 - Open-Meteo
 - Claude
-- NYT API
+- Top Stories RSS feeds (and the backup feed)
 
 ### 5. Build the wrapper app for scheduled runs
 
@@ -312,7 +311,7 @@ Use this when you've changed the source and want to rebuild the wrapper app and 
 
 `--date YYYY-MM-DD` builds and sends the newsletter as if it were that day. It drives every date-driven module: the **Tweet of the Day** and **On This Day** photo (on-this-day for the chosen date), **Calendar** (that day's events), **Reminders** (overdue/today/upcoming relative to the date), the **welcome** greeting, and the email's date line and subject.
 
-**Weather** and **New York Times** always reflect the live present — neither API exposes historical data for a past date. The wrapper app forwards the flag, so it works both through the executable above and via `open ... --args --run --date YYYY-MM-DD`. Omit `--date` for a normal "today" send.
+**Weather** and **Top Stories** always reflect the live present — neither source exposes historical data for a past date. The wrapper app forwards the flag, so it works both through the executable above and via `open ... --args --run --date YYYY-MM-DD`. Omit `--date` for a normal "today" send.
 
 ### Logs
 
@@ -362,7 +361,7 @@ launchctl print gui/$(id -u)/me.nieder.daily
 - [`modules/messages.py`](modules/messages.py): Messages snapshot
 - [`modules/photo.py`](modules/photo.py): "On This Day" photo selection
 - [`modules/tweet.py`](modules/tweet.py): "Tweet of the Day" from the local birdclaw store
-- [`modules/nyt.py`](modules/nyt.py): NYT Top Stories fetch
+- [`modules/nyt.py`](modules/nyt.py): Top Stories from public RSS feeds, with a backup feed
 - [`modules/welcome.py`](modules/welcome.py): Claude prompt + welcome line
 - [`tests/`](tests): focused module and renderer tests
 
@@ -374,7 +373,7 @@ This branch has already landed:
 - preflight cleanup and degraded-vs-blocking behavior
 - redesigned light-mode email styling
 - improved mobile layout
-- NYT Top Stories feed for the front-page news of the day
+- NYT Top Stories feed for the front-page news of the day (RSS since the NYT API shut down in January 2027)
 - bylines and larger 3:2 NYT images
 - better weather card hierarchy and summary sentence
 - calendar and reminder source labels with colors

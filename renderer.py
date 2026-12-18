@@ -368,6 +368,8 @@ def _nyt_html(stories: list, *, show_rule: bool = True) -> str:
                 meta_bits.append(str(published_date))
         if s.get("byline"):
             meta_bits.append(s["byline"])
+        if s.get("fallback_source"):
+            meta_bits.append(s["fallback_source"])
         meta = f'<div class="nytmeta">{_esc(" · ".join(meta_bits))}</div>' if meta_bits else ""
         rows.append(
             f'<tr class="nyt"><td valign="top" style="vertical-align:top;{_row_edges(index, len(stories), 16)}">'

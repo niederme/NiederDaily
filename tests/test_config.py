@@ -55,11 +55,44 @@ def test_unfilled_placeholder_raises(tmp_path):
     cfg = {
         "recipient_email": "me@example.com",
         "default_location": {"name": "Warwick, NY", "lat": 41.2512, "lon": -74.3607},
-        "nyt_api_key": "FILL_IN",
-        "anthropic_api_key": "sk-ant-123",
+        "anthropic_api_key": "FILL_IN",
         "reminders_lists": []
     }
     p = tmp_path / "config.json"
     p.write_text(json.dumps(cfg))
-    with pytest.raises(ConfigError, match="nyt_api_key"):
+    with pytest.raises(ConfigError, match="anthropic_api_key"):
+        load_config(str(p))
+
+
+def _base_cfg(**extra):
+    cfg = {
+        "recipient_email": "me@example.com",
+        "default_location": {"name": "Warwick, NY", "lat": 41.2512, "lon": -74.3607},
+        "anthropic_api_key": "test-key",
+        "weatherkit": {"team_id": "T", "service_id": "S", "key_id": "K", "key_file": "/fake/key.p8"},
+    }
+    cfg.update(extra)
+    return cfg
+
+
+def test_nyt_api_key_is_no_longer_required(tmp_path):
+    """The NYT API is gone; Top Stories reads public RSS feeds with no key."""
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps(_base_cfg()))
+    assert "nyt_api_key" not in load_config(str(p))
+
+
+def test_custom_news_feeds_accepted(tmp_path):
+    feeds = [{"name": "Example", "url": "https://example.com/rss"}]
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps(_base_cfg(news_feeds=feeds)))
+    assert load_config(str(p))["news_feeds"] == feeds
+
+
+@pytest.mark.parametrize("feeds", [[], "https://example.com/rss", [{"name": "x"}],
+                                   [{"url": "http://example.com/rss"}]])
+def test_invalid_news_feeds_raise(tmp_path, feeds):
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps(_base_cfg(news_feeds=feeds)))
+    with pytest.raises(ConfigError, match="news_feeds"):
         load_config(str(p))

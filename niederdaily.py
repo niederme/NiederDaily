@@ -23,7 +23,7 @@ from modules.reminders import reminders_block, reminders_access_granted
 from modules.messages import messages_block, contacts_access_granted
 from modules.photo import photo_access_granted, photo_block
 from modules.tweet import tweet_block
-from modules.nyt import NYT_URL, nyt_block
+from modules.nyt import DEFAULT_FEEDS, feed_stories, nyt_block
 from modules.parcel_api import live_packages_block
 from renderer import render_email
 from sender import send_email
@@ -64,7 +64,7 @@ def run(config_path: str = None, as_of=None, parcel_snapshot_path: str = None,
     messages  = None  # Unused quip has unreliable reply-state evidence; do not collect or generate.
     photo     = _safe(photo_block, conf["anthropic_api_key"], as_of=as_of)
     tweet     = _safe(tweet_block, as_of=as_of)
-    nyt       = _safe(nyt_block, conf.get("nyt_api_key"))
+    nyt       = _safe(nyt_block, conf.get("news_feeds"))
     packages  = _safe(live_packages_block,
                       parcel_snapshot_path if parcel_snapshot_path is not None
                       else conf.get("parcel_snapshot_path"), as_of=as_of)
@@ -280,22 +280,19 @@ def preflight():
             blocking=False,
         )
 
-    # NYT
-    if conf.get("nyt_api_key") and conf["nyt_api_key"] != "FILL_IN":
+    # Top Stories (public RSS feeds; the first one that works is used)
+    feeds = conf.get("news_feeds") or DEFAULT_FEEDS
+    for index, feed in enumerate(feeds):
+        name = feed.get("name") or feed["url"]
+        label = "Top Stories" if index == 0 else f"Top Stories backup ({name})"
         try:
-            r = requests.get(NYT_URL, params={"api-key": conf["nyt_api_key"]}, timeout=10)
-            r.raise_for_status()
-            print("✓ NYT Top Stories")
+            stories = feed_stories(feed)
+            if not stories:
+                raise ValueError("feed returned no usable stories")
+            print(f"✓ {label}: {len(stories)} stories from {name}")
         except Exception as e:
-            report(
-                "NYT",
-                False,
-                "",
-                f"{e}. The news section will be skipped until this recovers.",
-                blocking=False,
-            )
-    else:
-        print("- NYT: API key not set (section will be skipped)")
+            later = "the backup feed will be used" if index < len(feeds) - 1 else "the news section will be skipped"
+            report(label, False, "", f"{e}. If this persists, {later}.", blocking=False)
 
     print("\n" + ("=" * 40))
     if blocking_ok and not warnings:

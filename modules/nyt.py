@@ -1,97 +1,171 @@
+"""Top Stories: the front page from public RSS feeds.
+
+The NYT closed its developer APIs (keys stop working from January 4, 2027), so
+the section reads the NYT home page RSS feed, which needs no key. If that feed
+fails or comes back empty, the next feed in the list fills in, and its stories
+carry the outlet's name so the email says where they came from.
+"""
 from __future__ import annotations
 
+import html
 import logging
+import re
 import time
-from datetime import date
+import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
 
 import requests
 
 log = logging.getLogger(__name__)
 
-NYT_URL = "https://api.nytimes.com/svc/topstories/v2/home.json"
+NYT_RSS_URL = "https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml"
+GUARDIAN_US_RSS_URL = "https://www.theguardian.com/us/rss"
+PRIMARY_SOURCE = "The New York Times"
+DEFAULT_FEEDS = [
+    {"name": PRIMARY_SOURCE, "url": NYT_RSS_URL},
+    {"name": "The Guardian", "url": GUARDIAN_US_RSS_URL},
+]
+
+MAX_STORIES = 5
+MAX_ABSTRACT_CHARS = 280
 RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
 MAX_ATTEMPTS = 3
 RETRY_DELAY_SECONDS = 5.0
-# Top Stories multimedia carries the same image at several crops. Prefer the 3:2
-# crops the email's 175x117 slot is cut for, then the wider stand-ins, and leave
-# the 75x75 "Standard Thumbnail" as a last resort — it upscales badly.
-PREFERRED_FORMATS = [
-    "mediumThreeByTwo210",
-    "threeByTwoSmallAt2X",
-    "mediumThreeByTwo440",
-    "Normal",
-    "superJumbo",
-    "thumbLarge",
-    "Standard Thumbnail",
-]
+HEADERS = {"User-Agent": "NiederDaily/1.0 (personal newsletter)"}
+
+NS = {
+    "dc": "http://purl.org/dc/elements/1.1/",
+    "media": "http://search.yahoo.com/mrss/",
+}
+_TAG_RE = re.compile(r"<[^>]+>")
+_SPACE_RE = re.compile(r"\s+")
 
 
-def _pick_thumbnail(multimedia) -> str | None:
-    """The documented shape is a list of format variants. The object shape with
-    `default`/`thumbnail` children is undocumented here, but it is what the 2025
-    multimedia rework did to the sibling NYT feeds, so absorb it rather than
-    dropping every image the day it reaches this one."""
-    if isinstance(multimedia, dict):
-        for key in ("default", "thumbnail"):
-            url = (multimedia.get(key) or {}).get("url")
-            if url:
-                return url
-        return multimedia.get("url")
-    if not multimedia:
-        return None
-    for fmt in PREFERRED_FORMATS:
-        for item in multimedia:
-            if item.get("format") == fmt:
-                return item.get("url")
-    return multimedia[0].get("url")
+def _text(item: ET.Element, path: str) -> str:
+    node = item.find(path, NS)
+    return (node.text or "").strip() if node is not None and node.text else ""
 
 
-def _published_date(raw: str | None) -> str:
-    """Top Stories publishes full ISO timestamps; the renderer wants a plain date
-    it can age against. Slice rather than parse: the documented example offset is
-    "-5:00", a single-digit hour that datetime.fromisoformat rejects outright."""
+def _plain(raw: str) -> str:
+    """Feed descriptions may carry HTML (the Guardian's always do). Strip it and
+    cap the length so one long summary can't swamp the section."""
+    text = _SPACE_RE.sub(" ", html.unescape(_TAG_RE.sub(" ", raw or ""))).strip()
+    if len(text) <= MAX_ABSTRACT_CHARS:
+        return text
+    cut = text[:MAX_ABSTRACT_CHARS].rsplit(" ", 1)[0].rstrip(",;:.")
+    return cut + "…"
+
+
+def _http_url(url: str) -> str:
+    return url if url.startswith(("https://", "http://")) else ""
+
+
+def _published_date(raw: str) -> str:
+    """RSS dates are RFC 822 ("Thu, 18 Dec 2026 15:04:05 +0000"); the renderer
+    ages a plain ISO date."""
     if not raw:
         return ""
-    candidate = raw[:10]
     try:
-        date.fromisoformat(candidate)
-    except ValueError:
+        return parsedate_to_datetime(raw).date().isoformat()
+    except (TypeError, ValueError, IndexError):
         return ""
-    return candidate
 
 
-def _fetch_results(api_key: str) -> list:
-    """Fetch the home top stories, retrying transient failures. Raises on
-    persistent failure so the orchestrator's _safe() wrapper logs it —
-    a silently missing section is undiagnosable."""
+def _byline(raw: str) -> str:
+    raw = raw.strip()
+    if not raw:
+        return ""
+    return raw if raw.lower().startswith("by ") else f"By {raw}"
+
+
+def _pick_image(item: ET.Element) -> str | None:
+    """Take the widest image the item offers: the email's 175x117 slot is shown
+    at 2x on phones, and feeds often list a small crop first."""
+    candidates = []
+    for tag in ("media:content", "media:thumbnail"):
+        for node in item.findall(tag, NS):
+            url = _http_url(node.get("url", ""))
+            medium = node.get("medium", "image")
+            if url and medium == "image":
+                try:
+                    width = int(node.get("width") or 0)
+                except ValueError:
+                    width = 0
+                candidates.append((width, url))
+    for node in item.findall("enclosure"):
+        url = _http_url(node.get("url", ""))
+        if url and node.get("type", "").startswith("image/"):
+            candidates.append((0, url))
+    if not candidates:
+        return None
+    return max(candidates, key=lambda c: c[0])[1]
+
+
+def _parse(xml_bytes: bytes, source: str) -> list:
+    root = ET.fromstring(xml_bytes)
+    stories = []
+    for item in root.iter("item"):
+        title = _plain(_text(item, "title"))
+        url = _http_url(_text(item, "link"))
+        if not title or not url:
+            continue
+        stories.append({
+            "title": title,
+            "abstract": _plain(_text(item, "description")),
+            "byline": _byline(_text(item, "dc:creator")),
+            "published_date": _published_date(_text(item, "pubDate")),
+            "url": url,
+            "thumbnail": _pick_image(item),
+            # Only stories from a stand-in feed name their outlet in the email.
+            "fallback_source": "" if source == PRIMARY_SOURCE else source,
+        })
+        if len(stories) == MAX_STORIES:
+            break
+    return stories
+
+
+def _fetch(url: str) -> bytes:
+    """Fetch one feed, retrying transient failures; raise on persistent ones."""
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
-            resp = requests.get(NYT_URL, params={"api-key": api_key}, timeout=10)
+            resp = requests.get(url, headers=HEADERS, timeout=10)
             resp.raise_for_status()
-            return resp.json().get("results", [])
+            return resp.content
         except (requests.ConnectionError, requests.Timeout, requests.HTTPError) as exc:
             status = exc.response.status_code if isinstance(exc, requests.HTTPError) else None
             retryable = status is None or status in RETRYABLE_STATUSES
             if retryable and attempt < MAX_ATTEMPTS:
-                log.warning("NYT fetch attempt %s/%s failed (%s); retrying.", attempt, MAX_ATTEMPTS, exc)
+                log.warning("News feed %s attempt %s/%s failed (%s); retrying.",
+                            url, attempt, MAX_ATTEMPTS, exc)
                 time.sleep(RETRY_DELAY_SECONDS * attempt)
                 continue
             raise
 
 
-def nyt_block(api_key: str | None) -> list | None:
-    if not api_key:
-        return None
-    results = _fetch_results(api_key)
-    stories = [s for s in results if s.get("title") and s.get("url")][:5]
-    return [
-        {
-            "title": s.get("title", ""),
-            "abstract": s.get("abstract", ""),
-            "byline": s.get("byline", ""),
-            "published_date": _published_date(s.get("published_date")),
-            "url": s.get("url", ""),
-            "thumbnail": _pick_thumbnail(s.get("multimedia")) or s.get("thumbnail_standard"),
-        }
-        for s in stories
-    ]
+def feed_stories(feed: dict) -> list:
+    """Stories from one feed ({"name", "url"}). Raises if it can't be read."""
+    return _parse(_fetch(feed["url"]), feed.get("name") or "")
+
+
+def nyt_block(feeds: list | None = None) -> list | None:
+    """Up to five front-page stories from the first feed that delivers any.
+
+    Raises when every feed fails, so the orchestrator's _safe() logs it: a
+    silently missing section is undiagnosable."""
+    feeds = feeds or DEFAULT_FEEDS
+    last_error: Exception | None = None
+    for index, feed in enumerate(feeds):
+        try:
+            stories = feed_stories(feed)
+        except (requests.RequestException, ET.ParseError) as exc:
+            last_error = exc
+            log.warning("News feed %s failed (%s).", feed.get("name") or feed.get("url"), exc)
+            continue
+        if stories:
+            if index:
+                log.warning("Top Stories is using the backup feed %s.", feed.get("name"))
+            return stories
+        log.warning("News feed %s had no usable stories.", feed.get("name") or feed.get("url"))
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("No news feed returned any stories.")
