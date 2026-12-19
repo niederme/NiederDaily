@@ -99,6 +99,7 @@ a{color:#121212;}
   .msg-summary{font-size:15px !important;line-height:1.5 !important;}
   .nyt-thumb-cell{width:112px !important;padding-left:10px !important;}
   .nytthumb{width:112px !important;height:75px !important;}
+  .nytthumb-sq{height:112px !important;}
   .nythed{font-size:16px !important;margin-bottom:5px !important;}
   .nytdek{font-size:12px !important;line-height:1.45 !important;}
   .nytmeta{font-size:11px !important;margin-top:6px !important;}
@@ -347,10 +348,16 @@ def _nyt_html(stories: list, *, show_rule: bool = True) -> str:
     for index, s in enumerate(stories):
         img = ""
         if s.get("thumbnail"):
+            # Square art (NYT) gets a square slot; anything else keeps 3:2.
+            # The box matches the photo's shape so Gmail, which ignores
+            # object-fit, never squashes it.
+            square = bool(s.get("thumbnail_square"))
+            height = 175 if square else 117
+            thumb_class = "nytthumb nytthumb-sq" if square else "nytthumb"
             img = (f'<td class="nyt-thumb-cell" width="175" valign="top" style="width:175px;padding-left:20px;'
                    f'vertical-align:top;{_row_edges(index, len(stories), 16)}">'
-                   f'<a href="{_esc(s["url"])}"><img class="nytthumb" src="{_esc(s["thumbnail"])}" alt="" '
-                   f'width="175" height="117" style="display:block;width:175px;height:117px;border:0;'
+                   f'<a href="{_esc(s["url"])}"><img class="{thumb_class}" src="{_esc(s["thumbnail"])}" alt="" '
+                   f'width="175" height="{height}" style="display:block;width:175px;height:{height}px;border:0;'
                    f'background:#f5efe5;"></a></td>')
         meta_bits = []
         published_date = s.get("published_date")

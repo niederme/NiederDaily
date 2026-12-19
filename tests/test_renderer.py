@@ -354,3 +354,22 @@ def test_layout_avoids_css_gmail_web_ignores():
     row = html[html.index('class="reminder-row"'):]
     row = row[:row.index("</tr>")]
     assert '<td align="right"' in row and "Overdue" in row.split('<td align="right"')[1]
+
+
+def test_square_nyt_art_gets_a_square_slot_and_landscape_art_keeps_3_by_2():
+    from renderer import _nyt_html
+    base = {"title": "T", "abstract": "", "byline": "", "published_date": None, "url": "https://nytimes.com/1"}
+    html = _nyt_html([
+        {**base, "thumbnail": "https://static01.nyt.com/a-square640.jpg", "thumbnail_square": True},
+        {**base, "thumbnail": "https://i.guim.co.uk/b.jpg"},
+    ])
+    square, landscape = html.split('<img ')[1:3]
+    assert 'class="nytthumb nytthumb-sq"' in square
+    assert 'height="175"' in square and "height:175px" in square
+    assert 'class="nytthumb"' in landscape
+    assert 'height="117"' in landscape and "height:117px" in landscape
+
+
+def test_square_slot_stays_square_on_phones():
+    from renderer import BASE_STYLES as CSS
+    assert ".nytthumb-sq{height:112px !important;}" in CSS
