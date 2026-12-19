@@ -66,6 +66,7 @@ def test_reads_the_nyt_home_page_feed_by_default(requests_mock):
         "published_date": "2026-12-18",
         "url": "https://www.nytimes.com/2026/12/18/world/story1.html",
         "thumbnail": "https://static01.nyt.com/img1.jpg",
+        "thumbnail_square": False,
         "fallback_source": "",
     }
 
@@ -158,3 +159,32 @@ def test_raises_when_no_feed_has_stories(requests_mock):
     requests_mock.get(GUARDIAN_US_RSS_URL, text=rss(""))
     with pytest.raises(RuntimeError):
         nyt_block()
+
+
+def test_nyt_square_art_is_marked_square_and_uses_the_smaller_crop(requests_mock):
+    item = """
+<item>
+  <title>Square Story</title>
+  <link>https://www.nytimes.com/2026/12/18/us/square.html</link>
+  <media:content height="1798" medium="image" width="1800"
+    url="https://static01.nyt.com/images/2026/12/18/us/x/x-mediumSquareAt3X.jpg"/>
+</item>
+"""
+    requests_mock.get(NYT_RSS_URL, text=rss(item))
+    story = nyt_block()[0]
+    assert story["thumbnail_square"] is True
+    assert story["thumbnail"] == "https://static01.nyt.com/images/2026/12/18/us/x/x-square640.jpg"
+
+
+def test_art_without_dimensions_is_not_square(requests_mock):
+    item = """
+<item>
+  <title>Unknown Shape</title>
+  <link>https://www.nytimes.com/2026/12/18/us/unknown.html</link>
+  <media:content medium="image" url="https://static01.nyt.com/images/a-mediumSquareAt3X.jpg"/>
+</item>
+"""
+    requests_mock.get(NYT_RSS_URL, text=rss(item))
+    story = nyt_block()[0]
+    assert story["thumbnail_square"] is False
+    assert story["thumbnail"] == "https://static01.nyt.com/images/a-mediumSquareAt3X.jpg"
